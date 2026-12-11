@@ -1,0 +1,7 @@
+# CleanBattery
+build/
+DerivedData/
+*.app
+*.appex
+xcuserdata/
+.DS_Store
