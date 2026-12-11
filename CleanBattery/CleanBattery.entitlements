@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<!-- App Sandbox: ON. The app can read its own container, the Mac
+	     battery via IOKit, and paired Bluetooth devices. It cannot read
+	     arbitrary files, your passwords, or other apps' data. -->
+	<key>com.apple.security.app-sandbox</key>
+	<true/>
+	<!-- Hardened Runtime is set in the Xcode build settings
+	     (ENABLE_HARDENED_RUNTIME = YES), not in this file. -->
+	<!-- Bluetooth: needed only to list paired accessories and read the
+	     battery level they report over public APIs. No BLE scan is run. -->
+	<key>com.apple.security.device.bluetooth</key>
+	<true/>
+	<!-- Deliberately ABSENT — do not add without a SECURITY.md entry:
+	     com.apple.security.network.client / .server  (no network at all)
+	     com.apple.security.files.user-selected.read-write (no file access)
+	     com.apple.security.temporary-exception.* (no exec workaround;
+	       see IOSDeviceProvider.swift — sandboxed iPhone reading is
+	       expected to fail safe to "unavailable")
+	     com.apple.security.device.usb (not a sandbox entitlement that
+	       grants usbmuxd access; iOS access is via the Homebrew CLI only)
+	-->
+</dict>
+</plist>
