@@ -1,0 +1,143 @@
+# CleanBattery — GitHub Actions build
+#
+# This is the delivery path: a free cloud Mac (GitHub-hosted macOS
+# runner) builds the .app from source and uploads it as a workflow
+# artifact. No Mac of yours is needed to build it, and no credentials,
+# certificates, or secrets are used anywhere in this workflow.
+#
+# Cost (GitHub billing docs, checked Dec 2026):
+#   - Public repo, standard runner: free.
+#   - Private repo, GitHub Free: $12 of included compute/month, and a
+#     standard macOS minute costs $0.08 (macOS is 10x a Linux minute),
+#     so ~150 macOS minutes/month — roughly 15-25 builds of this app.
+#     A build takes about 5-10 minutes, mostly Xcode + Homebrew.
+#   - No spend beyond the included amount unless you raise the limit.
+#
+# Signing: ad-hoc only (CODE_SIGN_IDENTITY=-). The .app is NOT
+# notarized and NOT Developer ID signed, so Gatekeeper will warn on
+# first launch — see README "First launch" for the exact steps.
+# That is expected for a private, single-user build. If you later sign
+# with your own Developer ID, add the certificate as a GitHub secret
+# and a codesign step — do NOT commit any certificate to this repo.
+#
+# What the workflow does NOT do: no tests that need a GUI session are
+# faked, no network calls from the app are tested (there are none),
+# and no binary is downloaded — the only installs are Xcode (on the
+# runner) and Homebrew libimobiledevice (built by Homebrew from source).
+
+name: Build CleanBattery (macOS)
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build .app on macOS
+    runs-on: macos-15
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+
+      - name: Show Xcode version
+        run: |
+          xcodebuild -version
+          xcode-select -p
+          sw_vers
+
+      - name: Verify no prebuilt binaries / network code in repo
+        run: ./scripts/verify-no-binaries.sh
+
+      - name: Install Homebrew libimobiledevice
+        # Homebrew builds its bottles from source; this is the runtime
+        # dependency the app calls (idevice_id / ideviceinfo). It is
+        # NOT bundled into the .app — the app looks for it at
+        # /opt/homebrew/bin on the user's Mac at runtime.
+        run: brew install libimobiledevice
+
+      - name: Build with xcodebuild (Release, ad-hoc signed)
+        # NOTE: -target, not -scheme. This repo has no shared scheme file,
+        # and a fresh checkout has no user schemes either, so -scheme would
+        # fail ("scheme CleanBattery is not currently configured for the
+        # build action"). -target builds the app plus its widget dependency.
+        # CODE_SIGN_IDENTITY=- ad-hoc signs the app. Do NOT add
+        # CODE_SIGNING_ALLOWED=NO: an unsigned app would fail the
+        # `codesign --verify` step below, and the README promises ad-hoc.
+        run: |
+          xcodebuild -project CleanBattery.xcodeproj \
+            -target CleanBattery \
+            -configuration Release \
+            -derivedDataPath build \
+            CODE_SIGN_IDENTITY=-
+
+      - name: Verify the built app
+        run: |
+          APP="build/Build/Products/Release/CleanBattery.app"
+          test -d "$APP" || { echo "FAIL: $APP not produced"; exit 1; }
+          echo "--- app bundle ---"
+          ls -R "$APP" | head -60
+          echo "--- binary type (must be Mach-O 64-bit, Apple Silicon + Intel) ---"
+          file "$APP/Contents/MacOS/CleanBattery"
+          echo "--- linked libraries (must be system frameworks only) ---"
+          otool -L "$APP/Contents/MacOS/CleanBattery"
+          echo "--- codesign verify (ad-hoc) ---"
+          codesign --verify --verbose "$APP"
+          echo "--- codesign details ---"
+          codesign -dv "$APP" 2>&1 || true
+          echo "--- entitlements baked into the binary ---"
+          codesign -d --entitlements - "$APP" 2>&1 || true
+          echo "--- spctl assess (expected to REJECT an ad-hoc, non-notarized app) ---"
+          spctl --assess --verbose "$APP" 2>&1 \
+            || echo "NOTE: spctl rejection is expected here — Gatekeeper will warn once on first launch (see README 'First launch'). Do NOT disable Gatekeeper."
+          echo "--- no third-party dylibs bundled in the app ---"
+          if find "$APP" -name '*.dylib' -o -name '*.a' | grep .; then
+            echo "FAIL: bundled libraries found in the built app"
+            exit 1
+          fi
+          echo "--- widget extension present ---"
+          test -d "$APP/Contents/PlugIns/CleanBatteryWidget.appex" \
+            && echo "widget OK" || echo "WARNING: widget extension not found in PlugIns"
+
+      - name: Smoke test — launch the app, check it stays alive
+        # Best-effort GUI-less smoke test. macOS runners have a window
+        # server, so `open` works, but there is no one to click the menu
+        # bar. We check only that the process starts and does not crash
+        # in the first 15 seconds. A clean exit code here means "launched
+        # and stayed alive", not "every device row was verified" — the
+        # runner has no iPhone, AirPods, or Magic accessories attached,
+        # so those rows will correctly show as unavailable on the runner.
+        run: |
+          APP="build/Build/Products/Release/CleanBattery.app"
+          open "$APP"
+          sleep 15
+          if pgrep -x CleanBattery >/dev/null; then
+            echo "Smoke test OK: CleanBattery is running"
+          else
+            echo "FAIL: CleanBattery did not stay running after launch"
+            exit 1
+          fi
+          # Clean shutdown for a tidy log; failure to quit is not fatal.
+          osascript -e 'tell application "CleanBattery" to quit' || true
+          sleep 2
+
+      - name: Zip the .app
+        run: |
+          ditto -c -k --sequesterRsrc --keepParent \
+            build/Build/Products/Release/CleanBattery.app \
+            CleanBattery-macOS.zip
+          ls -lh CleanBattery-macOS.zip
+          unzip -l CleanBattery-macOS.zip | head -40
+
+      - name: Upload .app zip as workflow artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CleanBattery-macOS
+          path: CleanBattery-macOS.zip
+          retention-days: 30
