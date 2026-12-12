@@ -29,6 +29,11 @@ public final class BatteryStore: ObservableObject {
     /// with it. The cache starts empty on every launch.
     private var lastSeen: [String: (device: DeviceBattery, at: Date)] = [:]
 
+    /// The provider rows from the most recent refresh pass. Kept so a
+    /// Shortcut reading (see ingestShortcutReading) can rebuild the
+    /// snapshot without re-running the providers.
+    private var lastFresh: [DeviceBattery] = []
+
     private static let timeFormatter: DateFormatter = {
         let f = DateFormatter()
         f.timeStyle = .short
@@ -86,6 +91,28 @@ public final class BatteryStore: ObservableObject {
             detail: "Last seen \(Self.timeFormatter.string(from: entry.at))")
     }
 
+    /// Record a battery reading pushed by the iPhone/iPad Shortcut over
+    /// the LAN (see ShortcutListener). The reading refreshes the cached
+    /// entry for its device kind — or creates one if the device has never
+    /// been read via libimobiledevice — and rebuilds the snapshot from
+    /// the last provider pass, so a live ideviceinfo row still wins when
+    /// present. Other cached entries of the same kind are dropped: one
+    /// iPhone, one iPad. The reading is displayed with its "Last seen"
+    /// time, exactly like any other cached reading; nothing is invented.
+    public func ingestShortcutReading(kind: DeviceKind, name: String, level: Int, charging: Bool?) {
+        let now = Date()
+        let existing = lastSeen.values.filter { $0.device.kind == kind }.sorted { $0.at < $1.at }
+        let base = existing.last
+        let id = base?.device.id ?? "shortcut-\(kind.rawValue)"
+        let displayName = base?.device.name ?? name
+        lastSeen = lastSeen.filter { $0.value.device.kind != kind }
+        let row = DeviceBattery(id: id, name: displayName, kind: kind,
+                                level: level, isCharging: charging,
+                                source: "Shortcut (LAN)")
+        lastSeen[id] = (row, now)
+        snapshot = BatterySnapshot(devices: mergedWithCache(fresh: lastFresh, now: now))
+    }
+
     public func refresh() {
         // Capture the providers (plain structs, no shared mutable state)
         // into locals first, so the detached task does not touch
@@ -105,6 +132,7 @@ public final class BatteryStore: ObservableObject {
             let fresh = macDevices + iosDevices + magicDevices + airPodsDevices + watchDevices
             await MainActor.run { [weak self] in
                 guard let self else { return }
+                self.lastFresh = fresh
                 self.snapshot = BatterySnapshot(devices: self.mergedWithCache(fresh: fresh, now: Date()))
             }
         }

@@ -33,10 +33,23 @@ find . -path ./.git -prune -o -name '*.swift' -type f -print | while read -r f; 
 done
 
 echo "Checking for network / telemetry APIs in Swift code (comments stripped)..."
-NET="$(grep -RInE 'URLSession|NSURLConnection|Sparkle|SPUUpdater|telemetry|analytics|http://|https://' "$TMPDIR/swift" || true)"
+NET="$(grep -RInE 'URLSession|NSURLConnection|Sparkle|SPUUpdater|telemetry|analytics' "$TMPDIR/swift" || true)"
 if [ -n "$NET" ]; then
   echo "FAIL: network-related code found in Swift sources:"
   echo "$NET"
+  exit 1
+fi
+
+echo "Checking for outbound web URLs in Swift code..."
+# The only http(s) literal allowed anywhere is the Shortcut listener's
+# LAN-only URL in CleanBattery/CleanBatteryApp.swift — it is built as
+# "http://" + the Mac's Bonjour hostname + ":48151/battery", an mDNS
+# local address, never an internet host. Everything else fails.
+URLS="$(grep -RInE 'https?://' "$TMPDIR/swift" || true)"
+BAD_URLS="$(echo "$URLS" | grep -v 'CleanBattery/CleanBatteryApp.swift' || true)"
+if [ -n "$BAD_URLS" ]; then
+  echo "FAIL: unexpected web URL in Swift sources:"
+  echo "$BAD_URLS"
   exit 1
 fi
 

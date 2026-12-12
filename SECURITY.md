@@ -3,7 +3,11 @@
 Private, single-user, Mac-only app. It reads battery levels from your
 own devices, displays them, and sends nothing anywhere. No account, no
 server, no bundled third-party binary. The whole codebase is small
-enough to read before you install it — that is the point.
+enough to read before you install it — that is the point. One inbound
+exception: it can receive battery readings pushed by your iPhone
+Shortcut over your home Wi-Fi (see "iPhone Shortcut listener" below).
+That is inbound only and LAN-only — the app still makes no outbound
+connection to anything.
 
 ## What data is read, and where it goes
 
@@ -14,10 +18,13 @@ enough to read before you install it — that is the point.
 | AirPods / Bluetooth battery | `system_profiler SPBluetoothDataType -json` | Displayed only |
 | iPhone/iPad UDID, name, battery % / charging | Homebrew `ideviceinfo` stdout, parsed as text | Displayed only |
 | Apple Watch | Bundled `watchbattery` helper (built from source, see below) through the paired iPhone's companion_proxy | Displayed only |
+| iPhone/iPad battery % (pushed) | iPhone Shortcut POST to the LAN listener (see "iPhone Shortcut listener" below) | Displayed only |
 
 Nowhere: no data is written to disk, no data is sent over the
 network, no log file contains device data. UDIDs are truncated to
-8 characters in the display name.
+8 characters in the display name. The one network flow is inbound
+only: the Shortcut listener receives battery readings on the LAN and
+never sends anything out.
 
 ## Entitlements — each one, justified
 
@@ -32,7 +39,7 @@ App (`CleanBattery/CleanBattery.entitlements`) and widget
   watchbattery helper could not run at all. Unsandboxed, those
   subprocesses run. The trade-off, stated plainly: the app now runs
   with your full user privileges, so read the code before installing.
-  What does not change: no network code, no telemetry, no file access
+  What does not change: no outbound network, no telemetry, no file access
   beyond reading battery state, no admin-password prompt, hardened
   runtime stays on, and the app is still only for your own Mac — do
   not distribute this build.
@@ -40,7 +47,10 @@ App (`CleanBattery/CleanBattery.entitlements`) and widget
   accessories.
 
 Deliberately absent: any network entitlement and any file-access
-entitlement. Hardened runtime is on in the Xcode project.
+entitlement. Hardened runtime is on in the Xcode project. (The app is
+unsandboxed, so it needs no network entitlement to listen; the
+Shortcut listener is LAN-only by code — private-IP check plus token —
+not by entitlement. See below.)
 
 ## Trust boundary: Homebrew libimobiledevice + the watchbattery helper
 
@@ -74,9 +84,32 @@ source in the repo and as a freshly compiled binary inside the
 built .app (check with `./scripts/verify-no-binaries.sh` — it scans
 the repo, which contains text source only).
 
+## iPhone Shortcut listener (LAN-only, inbound only)
+
+The iPhone only answers battery queries while charging or awake, so the
+app also accepts readings the iPhone pushes itself, via the Shortcuts
+app (see `SHORTCUT.md` for setup). The listener
+(`ShortcutListener` in `CleanBattery/CleanBatteryApp.swift`):
+
+- Listens on TCP port **48151**, fixed. One route only: `POST /battery`
+  with a JSON body `{"token", "kind", "name", "level", "charging?"}`.
+- Accepts a connection only from a private LAN address (10/8,
+  172.16/12, 192.168/16), IPv6 link-local / unique-local, or loopback.
+  Anything else is dropped before any data is read.
+- Requires the **token** shown in the menu (tap "Copy token"). The token
+  is 32 random hex characters, generated once on first launch, stored
+  in UserDefaults on this Mac only. A wrong or missing token gets a 403
+  and the post is ignored. The token never leaves the Mac except when
+  you paste it into the Shortcut yourself.
+- Parses only `level` (0–100, strict) and the optional `charging` flag
+  from the JSON. Any other field is ignored. No other route, no file
+  access, no shell, no outbound request of any kind.
+- Runs only in the main app, never in the widget. If the port is taken,
+  it logs the failure and the app keeps working on polling alone.
+
 ## What is not in this app
 
-No auto-updater, no network code, no telemetry / analytics / crash
+No auto-updater, no outbound network, no telemetry / analytics / crash
 reporting, no LAN sharing, no iCloud sync, no companion iPhone app,
 no admin-password prompt, no background daemon, no login item, no
 Keychain access, no private APIs. The only helper is `watchbattery`,
@@ -97,7 +130,7 @@ removes the sandbox (see Entitlements above) so those subprocesses —
 and the bundled watchbattery helper — can run. The cost is the
 sandbox's confinement: the app runs with your full user privileges.
 That is acceptable here only because the app is private, single-user,
-has no network code at all, reads nothing but battery state, and is
+makes no outbound network connection, reads nothing but battery state, and is
 small enough to audit (checklist below). If you would rather have
 sandboxing back, the only honest option is Mac + Magic rows only.
 
@@ -112,7 +145,9 @@ path, not of this app.
 On your Mac, from the repo root:
 
 ```sh
-# 1. No opaque binaries, no network code in Swift sources
+# 1. No opaque binaries; the only network code is the LAN-only
+#    Shortcut listener (see SECURITY.md) — verify-no-binaries.sh
+#    enforces this (no URLSession, no outbound URLs)
 ./scripts/verify-no-binaries.sh
 find . -name '*.dylib' -o -name '*.a' -o -name '*.framework' -o -name '*.xcframework'
 # expected: no output
