@@ -21,6 +21,15 @@
 // Homebrew libimobiledevice installed on the build machine. No prebuilt
 // binary, no network, no telemetry.
 //
+// One deliberate detail mirrors comptest exactly: a FRESH companion_proxy
+// client is started for every value read (and the registry-listing client
+// is freed before any value read). Reusing one client across the registry
+// listing and the value reads silently failed on a real iPhone — the
+// registry listed fine, but every value lookup then returned no data.
+// (That was the "helper exited 1: no battery reading for watch" failure
+// seen on 2026-12-11: the helper ran, found the Watch, but could not
+// read any value through the reused client.)
+//
 // Usage: watchbattery <iphone-udid>
 // Prints, on stdout, plain lines for the first paired watch found:
 //   ProductType: Watch7,4
@@ -41,49 +50,75 @@
 #include <libimobiledevice/companion_proxy.h>
 #include <plist/plist.h>
 
-// Read one unsigned integer value for `key` from the watch registry.
-// Returns 1 on success (and sets *out), 0 otherwise.
-static int get_registry_uint(companion_proxy_client_t cpx,
-                             const char *watch_udid, const char *key,
-                             uint64_t *out)
+// Read one registry key for a watch, on a FRESH companion_proxy client
+// (see the note at the top — reusing a client fails). On success returns
+// 1 and sets *out to the response plist (caller frees it). On failure
+// returns 0 and sets *err_out to the companion_proxy error code, or -1
+// if the client itself could not be started.
+static int read_registry_key(idevice_t device, const char *watch_udid,
+                             const char *key, plist_t *out, int *err_out)
 {
-    plist_t val = NULL;
-    if (companion_proxy_get_value_from_registry(cpx, watch_udid, key, &val)
-            != COMPANION_PROXY_E_SUCCESS) {
+    companion_proxy_client_t cpx = NULL;
+    companion_proxy_error_t err =
+        companion_proxy_client_start_service(device, &cpx, NULL);
+    if (err != COMPANION_PROXY_E_SUCCESS || !cpx) {
+        *err_out = (err != COMPANION_PROXY_E_SUCCESS) ? (int)err : -1;
         return 0;
     }
-    int ok = 0;
-    if (val) {
-        plist_t node = plist_dict_get_item(val, key);
-        if (node && plist_get_node_type(node) == PLIST_UINT) {
-            // libplist 2.x: plist_get_uint_val returns void, not a
-            // status code — the type check above is the validation.
-            plist_get_uint_val(node, out);
-            ok = 1;
-        }
-        plist_free(val);
+    plist_t val = NULL;
+    err = companion_proxy_get_value_from_registry(cpx, watch_udid, key, &val);
+    companion_proxy_client_free(cpx);
+    if (err != COMPANION_PROXY_E_SUCCESS) {
+        if (val) plist_free(val);
+        *err_out = (int)err;
+        return 0;
     }
-    return ok;
+    *out = val;
+    return 1;
 }
 
-// Read one string value for `key` from the watch registry.
-// Returns a freshly allocated string on success, NULL otherwise.
-static char *get_registry_string(companion_proxy_client_t cpx,
-                                 const char *watch_udid, const char *key)
+// Extract an unsigned integer for `key` from a get_value response plist.
+// Returns 1 on success (sets *out), 0 if the key is absent or not a uint.
+static int response_uint(plist_t val, const char *key, uint64_t *out)
 {
-    plist_t val = NULL;
-    if (companion_proxy_get_value_from_registry(cpx, watch_udid, key, &val)
-            != COMPANION_PROXY_E_SUCCESS) {
-        return NULL;
+    if (!val) return 0;
+    plist_t node = plist_dict_get_item(val, key);
+    if (!node || plist_get_node_type(node) != PLIST_UINT) return 0;
+    // libplist 2.x: plist_get_uint_val returns void, not a status code —
+    // the type check above is the validation.
+    plist_get_uint_val(node, out);
+    return 1;
+}
+
+// Extract a boolean-or-uint for `key` (BatteryIsCharging is a boolean in
+// the registry; accept either shape). Returns 1 on success.
+static int response_bool(plist_t val, const char *key, int *out)
+{
+    if (!val) return 0;
+    plist_t node = plist_dict_get_item(val, key);
+    if (!node) return 0;
+    if (plist_get_node_type(node) == PLIST_BOOLEAN) {
+        *out = plist_bool_val_is_true(node) ? 1 : 0;
+        return 1;
     }
+    if (plist_get_node_type(node) == PLIST_UINT) {
+        uint64_t u = 0;
+        plist_get_uint_val(node, &u);
+        *out = (u != 0) ? 1 : 0;
+        return 1;
+    }
+    return 0;
+}
+
+// Extract a string for `key` from a get_value response plist.
+// Returns a freshly allocated string on success, NULL otherwise.
+static char *response_string(plist_t val, const char *key)
+{
+    if (!val) return NULL;
+    plist_t node = plist_dict_get_item(val, key);
+    if (!node || plist_get_node_type(node) != PLIST_STRING) return NULL;
     char *result = NULL;
-    if (val) {
-        plist_t node = plist_dict_get_item(val, key);
-        if (node && plist_get_node_type(node) == PLIST_STRING) {
-            plist_get_string_val(node, &result);
-        }
-        plist_free(val);
-    }
+    plist_get_string_val(node, &result);
     return result;
 }
 
@@ -113,19 +148,21 @@ int main(int argc, char **argv)
         return 1;
     }
 
+    // List paired watches, then free that client (see the note at the
+    // top — value reads use fresh clients).
     companion_proxy_client_t cpx = NULL;
-    if (companion_proxy_client_start_service(device, &cpx, "watchbattery")
+    if (companion_proxy_client_start_service(device, &cpx, NULL)
             != COMPANION_PROXY_E_SUCCESS || !cpx) {
         fprintf(stderr, "watchbattery: could not start companion_proxy\n");
         idevice_free(device);
         return 1;
     }
-
     plist_t registry = NULL;
-    if (companion_proxy_get_device_registry(cpx, &registry)
-            != COMPANION_PROXY_E_SUCCESS || !registry) {
+    companion_proxy_error_t cerr =
+        companion_proxy_get_device_registry(cpx, &registry);
+    companion_proxy_client_free(cpx);
+    if (cerr != COMPANION_PROXY_E_SUCCESS || !registry) {
         fprintf(stderr, "watchbattery: could not list paired watches\n");
-        companion_proxy_client_free(cpx);
         idevice_free(device);
         return 1;
     }
@@ -141,28 +178,70 @@ int main(int argc, char **argv)
     plist_free(registry);
     if (!watch_udid) {
         fprintf(stderr, "watchbattery: no paired watch\n");
-        companion_proxy_client_free(cpx);
         idevice_free(device);
         return 1;
     }
 
-    // Collect everything first; print only on complete success, so a
-    // partial read never yields a battery line without a value.
-    char *product_type = get_registry_string(cpx, watch_udid, "ProductType");
-    uint64_t capacity = 0, charging = 0;
-    int have_capacity = get_registry_uint(cpx, watch_udid,
-                                          "BatteryCurrentCapacity", &capacity);
-    int have_charging = get_registry_uint(cpx, watch_udid,
-                                          "BatteryIsCharging", &charging);
-    free(watch_udid);
-    companion_proxy_client_free(cpx);
-    idevice_free(device);
-
-    if (!have_capacity || capacity > 100) {
-        fprintf(stderr, "watchbattery: no battery reading for watch\n");
-        free(product_type);
+    // BatteryCurrentCapacity is the must-have; ProductType and
+    // BatteryIsCharging are best-effort. Each read is on its own client.
+    uint64_t capacity = 0;
+    int have_capacity = 0;
+    {
+        plist_t val = NULL;
+        int err = 0;
+        if (read_registry_key(device, watch_udid,
+                              "BatteryCurrentCapacity", &val, &err)) {
+            have_capacity = response_uint(val, "BatteryCurrentCapacity",
+                                          &capacity);
+            plist_free(val);
+            if (!have_capacity) {
+                fprintf(stderr, "watchbattery: BatteryCurrentCapacity not in registry\n");
+                free(watch_udid);
+                idevice_free(device);
+                return 1;
+            }
+        } else {
+            fprintf(stderr, "watchbattery: BatteryCurrentCapacity lookup failed (error %d)\n", err);
+            free(watch_udid);
+            idevice_free(device);
+            return 1;
+        }
+    }
+    if (capacity > 100) {
+        fprintf(stderr, "watchbattery: BatteryCurrentCapacity out of range (%llu)\n",
+                (unsigned long long)capacity);
+        free(watch_udid);
+        idevice_free(device);
         return 1;
     }
+
+    char *product_type = NULL;
+    {
+        plist_t val = NULL;
+        int err = 0;
+        if (read_registry_key(device, watch_udid,
+                              "ProductType", &val, &err)) {
+            product_type = response_string(val, "ProductType");
+            plist_free(val);
+        }
+        // ProductType is cosmetic; a failed read does not fail the run.
+    }
+
+    int charging = 0, have_charging = 0;
+    {
+        plist_t val = NULL;
+        int err = 0;
+        if (read_registry_key(device, watch_udid,
+                              "BatteryIsCharging", &val, &err)) {
+            have_charging = response_bool(val, "BatteryIsCharging",
+                                          &charging);
+            plist_free(val);
+        }
+        // Charging state is cosmetic; a failed read does not fail the run.
+    }
+
+    free(watch_udid);
+    idevice_free(device);
 
     if (product_type) {
         printf("ProductType: %s\n", product_type);
@@ -170,7 +249,7 @@ int main(int argc, char **argv)
     }
     printf("BatteryCurrentCapacity: %llu\n", (unsigned long long)capacity);
     if (have_charging) {
-        printf("BatteryIsCharging: %llu\n", (unsigned long long)charging);
+        printf("BatteryIsCharging: %d\n", charging);
     }
     return 0;
 }
