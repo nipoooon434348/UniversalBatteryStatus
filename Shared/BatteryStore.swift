@@ -3,7 +3,8 @@
 // Orchestrates the providers. Runs each provider, collects only
 // DeviceBattery values, and never lets one provider's failure affect the
 // others. No network, no disk writes, no subprocess other than the
-// Homebrew libimobiledevice CLI and system_profiler (see the providers).
+// Homebrew libimobiledevice CLI, system_profiler, and the bundled
+// watchbattery helper (see the providers).
 
 import Foundation
 
@@ -18,6 +19,7 @@ public final class BatteryStore: ObservableObject {
     private let ios = IOSDeviceProvider()
     private let magic = MagicAccessoryProvider()
     private let airPods = AirPodsProvider()
+    private let watch = WatchProvider()
 
     public init() {}
 
@@ -30,14 +32,16 @@ public final class BatteryStore: ObservableObject {
         let ios = self.ios
         let magic = self.magic
         let airPods = self.airPods
+        let watch = self.watch
         Task.detached(priority: .userInitiated) {
             let macDevices = await mac.read()
             let iosDevices = await ios.read()
             let magicDevices = await magic.read()
             let airPodsDevices = await airPods.read()
+            let watchDevices = await watch.read()
             let snapshot = BatterySnapshot(devices:
                 macDevices + iosDevices + magicDevices + airPodsDevices
-                + [WatchProvider.unavailableRow()])
+                + watchDevices)
             await MainActor.run { [weak self] in
                 self?.snapshot = snapshot
             }

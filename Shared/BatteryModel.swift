@@ -10,8 +10,10 @@
 //  3. AirPods / Bluetooth       — system_profiler SPBluetoothDataType JSON
 //  4. iPhone / iPad             — Homebrew libimobiledevice CLI, invoked as a
 //                                 subprocess, output parsed as text only
-//  5. Apple Watch               — NO verifiable source. Always "unavailable"
-//                                 with an explanation. Never a fake number.
+//  5. Apple Watch               — bundled `watchbattery` helper
+//                                 (Helpers/watchbattery.c, built from
+//                                 source), via libimobiledevice's
+//                                 companion_proxy through the paired iPhone
 //
 // Honesty rule enforced by this type: a battery level is either a real
 // integer 0...100 obtained from one of the sources above, or nil.

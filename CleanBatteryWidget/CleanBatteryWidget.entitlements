@@ -2,8 +2,11 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+	<!-- App Sandbox: OFF in v2, matching the main app (see
+	     CleanBattery/CleanBattery.entitlements). The widget itself runs
+	     no subprocesses; it re-reads the local providers only. -->
 	<key>com.apple.security.app-sandbox</key>
-	<true/>
+	<false/>
 	<key>com.apple.security.device.bluetooth</key>
 	<true/>
 	<!-- No network entitlements. The widget renders a local snapshot only. -->

@@ -7,12 +7,13 @@ battery levels for your Apple devices on your Mac. Local only.
 > "iPhone" below always means the Mac app reading a connected iPhone/iPad
 > over USB or Wi-Fi sync — the same way AirBattery did.
 >
-> **Status: not built yet on a Mac.** This source was written on a Linux
-> machine that cannot compile macOS / Xcode code. It has never been built
-> or run. The delivery path is the GitHub Actions workflow in this repo
-> (a free cloud Mac builds it) — see "Get the built app" below. Do not
-> treat anything here as a tested Mac binary until that workflow has
-> run green once.
+> **Status: v1 built and running.** The GitHub Actions workflow went
+> green on run #5 (2026-12-11) and the app runs on the user's Mac:
+> Mac battery and Magic Mouse rows work. v2 (this source) makes the
+> app unsandboxed and adds Apple Watch battery via a helper built
+> from source — see "What it does" and `SECURITY.md`. v2 has not been
+> built yet; the next workflow run is its first build. Do not treat
+> v2 as a tested Mac binary until that run goes green.
 
 ## What it does
 
@@ -23,11 +24,11 @@ battery levels for your Apple devices on your Mac. Local only.
 | Magic Mouse / Keyboard / Trackpad | IORegistry HID services (`BatteryPercent`) | Reliable when the accessory reports it |
 | AirPods (Case / Left / Right) | `system_profiler SPBluetoothDataType -json` | Works when macOS reports it |
 | Other Bluetooth devices | `system_profiler` (`device_batteryLevelMain`) | Works when macOS reports it |
-| Apple Watch Series 10 | No verifiable source | Always "Not available" — never a fake number |
+| Apple Watch Series 10 | Bundled `watchbattery` helper (`Helpers/watchbattery.c`, compiled from source during the build), reading through the paired iPhone via libimobiledevice's companion_proxy | Works when the iPhone is reachable over USB or Wi-Fi sync |
 
 The app never shows a fake number. Unknown = "—" with a reason.
 See `REFERENCE.md` for what was taken from AirBattery and what was
-left out (including why Watch is unavailable).
+left out. See `SECURITY.md` for why v2 is unsandboxed.
 
 ## Get the built app — GitHub Actions (the free cloud Mac)
 
@@ -143,15 +144,30 @@ source, push, and the workflow re-runs.
    The app lists those devices with `idevice_id -n`; it makes no
    network request of its own.
 
-**Sandbox limitation — read this:** the app is sandboxed (see
-`CleanBattery/CleanBattery.entitlements`). A sandboxed app cannot
-reliably execute a binary in `/opt/homebrew/bin` or
-`/usr/sbin/system_profiler`, so in the sandboxed cloud build the
-iPhone/iPad and AirPods rows may show as unavailable, while Mac and
-Magic rows work. That is the safe failure mode — the app does not
-work around it with a temporary-exception entitlement, a helper
-asking for an admin password, or a bundled binary. See `SECURITY.md`
-for the trade-off and the local-build option if you want those rows.
+**Unsandboxed in v2 — read this:** v1 was sandboxed, and the sandbox
+blocked the app from exec'ing `/usr/sbin/system_profiler` and the
+Homebrew tools, so on the user's Mac the iPhone/iPad and AirPods rows
+showed as unavailable even after `brew install libimobiledevice`.
+v2 removes the sandbox (see `CleanBattery/CleanBattery.entitlements`
+and `SECURITY.md`) so those subprocesses — and the bundled
+watchbattery helper — can run. The trade-off is plain: the app runs
+with your full user privileges. It still has no network code, no
+telemetry, no file access beyond reading battery state, and hardened
+runtime stays on — and it is still private, single-user, for your
+own Mac only. Do not distribute this build.
+
+## Apple Watch — pairing (through the iPhone)
+
+The Watch is read through its paired iPhone, not directly:
+
+1. Cable-pair the iPhone once and tap **Trust This Computer**
+   (same step as iPhone/iPad above), and keep
+   `brew install libimobiledevice` installed — the watchbattery
+   helper needs its libraries at runtime too.
+2. The iPhone must then be reachable over USB cable or Wi-Fi sync.
+   An iPhone found only over Bluetooth cannot relay Watch battery.
+3. Hit Refresh in the app. If no Watch is paired, or the iPhone is
+   not reachable, the Watch row honestly shows unavailable.
 
 ## Build it yourself on your Mac (optional, not required)
 
@@ -229,21 +245,22 @@ Most likely causes, in order:
 
 ## Limitations — honest list
 
-- **Apple Watch:** no verifiable source (see `REFERENCE.md`). Always
-  unavailable. Any app claiming live Watch battery on macOS is using
-  a private API, an iPhone companion app, a cloud account, or an
-  unverifiable binary — this app does none of those.
-- **AirPods / iPhone in the sandboxed build:** see "Sandbox
-  limitation" above.
+- **Apple Watch:** needs the paired iPhone reachable over USB or
+  Wi-Fi sync (see above). Bluetooth-only iPhone discovery cannot
+  relay Watch battery, and no Watch is shown if none is paired.
 - **Widget:** Mac + Magic + AirPods only, refreshes at most every
-  15 minutes (WidgetKit policy). Open the app for iPhone readings.
-- **Untested:** this code has never compiled. The GitHub Actions run
-  is the first real build; expect it to need at least one fix (most
-  likely the hand-written Xcode project file).
+  15 minutes (WidgetKit policy). Open the app for iPhone and Watch
+  readings.
+- **Untested:** v2 has never compiled. The GitHub Actions run is its
+  first real build; the hand-written Xcode project file (plus the new
+  shell-script build phase for the helper) is the most likely thing
+  to need a fix.
 
 ## Files
 
 - `CleanBattery/` — menu-bar app, providers, entitlements, Info.plist
+- `Helpers/` — `watchbattery.c`, the Watch helper (built from source
+  during the Xcode build, bundled in the app's Resources)
 - `Shared/` — `BatteryModel.swift`, `BatteryStore.swift`
 - `CleanBatteryWidget/` — WidgetKit extension
 - `CleanBattery.xcodeproj/` — Xcode project (macOS 14+, Swift 5)

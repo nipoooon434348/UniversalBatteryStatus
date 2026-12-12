@@ -18,10 +18,12 @@
 //   - The bundled libimobiledevice binaries / .dylibs. This repo ships none.
 //   - The bundled `wificonnection` binary. Wi-Fi devices are found with
 //     `idevice_id -n`, which is part of Homebrew libimobiledevice.
-//   - The bundled `comptest` binary for Apple Watch. Its source is only
-//     an external gist and cannot be verified, so Watch battery is left
-//     unavailable (see WatchProvider below) rather than read through an
-//     unverifiable binary.
+//   - The bundled `comptest` binary for Apple Watch. Instead, v2 ships
+//     our own helper, Helpers/watchbattery.c, written from scratch
+//     against libimobiledevice's public companion_proxy API (following
+//     the mechanism of nikias' public comptest gist — see that file's
+//     header). It is compiled from source during the Xcode build and
+//     bundled in the app's Contents/Resources; no prebuilt binary.
 //   - The bundled `idevicesyslog` / Apple Pencil path. Not needed for
 //     battery, and it reads device logs.
 //
@@ -33,10 +35,11 @@
 // 5 seconds. If the tools are missing, untrusted, or the call fails,
 // the device is reported as unavailable.
 //
-// SANDBOX NOTE: a sandboxed app cannot reliably exec a binary in
-// /opt/homebrew/bin, so in the sandboxed build this provider will
-// usually fail safe to "unavailable" — see SECURITY.md. Mac, Magic and
-// (where available) AirPods rows are unaffected.
+// SANDBOX NOTE (v2): the app is no longer sandboxed — v1's sandbox
+// blocked exec of the Homebrew tools (and even stat'ing their paths),
+// so iPhone rows showed "not installed" even with libimobiledevice
+// installed. Unsandboxed, the subprocesses run. See SECURITY.md for
+// the trade-off. The failure mode is still fail-safe to "unavailable".
 
 import Foundation
 
@@ -54,12 +57,12 @@ public struct IOSDeviceProvider {
         "/usr/local/bin/ideviceinfo",
     ]
 
-    private func firstExisting(_ paths: [String]) -> String? {
+    private static func firstExisting(_ paths: [String]) -> String? {
         paths.first { FileManager.default.isExecutableFile(atPath: $0) }
     }
 
     /// Run a binary with an argv array (no shell), capture stdout, enforce timeout.
-    private func run(_ path: String, args: [String], timeoutSeconds: TimeInterval = 5) -> String? {
+    static func run(_ path: String, args: [String], timeoutSeconds: TimeInterval = 5) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: path)
         process.arguments = args
@@ -81,7 +84,7 @@ public struct IOSDeviceProvider {
     }
 
     /// "Key: value" line lookup. Returns the raw value, or nil.
-    private func stringValue(from output: String, key: String) -> String? {
+    static func stringValue(from output: String, key: String) -> String? {
         for line in output.split(separator: "\n") {
             let parts = line.split(separator: ":", maxSplits: 1).map { $0.trimmingCharacters(in: .whitespaces) }
             guard parts.count == 2, parts[0] == key else { continue }
@@ -90,23 +93,17 @@ public struct IOSDeviceProvider {
         return nil
     }
 
-    private func intValue(from output: String, key: String, range: ClosedRange<Int>) -> Int? {
+    static func intValue(from output: String, key: String, range: ClosedRange<Int>) -> Int? {
         guard let raw = stringValue(from: output, key: key),
               let value = Int(raw), range.contains(value) else { return nil }
         return value
     }
 
-    public func read() async -> [DeviceBattery] {
-        guard let ideviceID = firstExisting(Self.ideviceIDPaths),
-              let ideviceInfo = firstExisting(Self.ideviceInfoPaths) else {
-            return [DeviceBattery(
-                id: "ios-missing", name: "iPhone / iPad", kind: .iPhone,
-                level: nil, isCharging: nil, source: "Homebrew libimobiledevice (not installed)",
-                detail: "Install with: brew install libimobiledevice — this app ships no iOS binary of its own.")]
-        }
-
-        // USB (-l) and Wi-Fi sync (-n) discovery, deduplicated. Either
-        // call failing means "no devices found that way", not an error.
+    /// UDIDs of iPhones/iPads reachable over USB (-l) or Wi-Fi sync (-n),
+    /// deduplicated. Shared by the iPhone provider and the Watch provider
+    /// (the Watch is read through its paired iPhone).
+    static func discoverUDIDs() -> [String] {
+        guard let ideviceID = firstExisting(Self.ideviceIDPaths) else { return [] }
         var udids: [String] = []
         for args in [["-l"], ["-n"]] {
             if let list = run(ideviceID, args: args) {
@@ -115,23 +112,35 @@ public struct IOSDeviceProvider {
                 }
             }
         }
+        return udids
+    }
+
+    public func read() async -> [DeviceBattery] {
+        guard let ideviceInfo = Self.firstExisting(Self.ideviceInfoPaths) else {
+            return [DeviceBattery(
+                id: "ios-missing", name: "iPhone / iPad", kind: .iPhone,
+                level: nil, isCharging: nil, source: "Homebrew libimobiledevice (not installed)",
+                detail: "Install with: brew install libimobiledevice — this app ships no iOS binary of its own.")]
+        }
+
+        let udids = Self.discoverUDIDs()
         if udids.isEmpty {
             return [DeviceBattery(
                 id: "ios-none", name: "iPhone / iPad", kind: .iPhone,
                 level: nil, isCharging: nil, source: "idevice_id",
-                detail: "No iPhone/iPad found. Cable-pair once and tap Trust This Computer, or enable Wi-Fi sync. In the sandboxed build this may also mean the app could not run the Homebrew tool — see README.")]
+                detail: "No iPhone/iPad found. Cable-pair once and tap Trust This Computer, or enable Wi-Fi sync.")]
         }
 
         return udids.map { udid in
             // Full info, only for name + type. Then the battery domain only.
-            let info = run(ideviceInfo, args: ["-u", udid])
-            let name = info.flatMap { stringValue(from: $0, key: "DeviceName") } ?? "iPhone / iPad"
-            let deviceClass = info.flatMap { stringValue(from: $0, key: "DeviceClass") } ?? ""
+            let info = Self.run(ideviceInfo, args: ["-u", udid])
+            let name = info.flatMap { Self.stringValue(from: $0, key: "DeviceName") } ?? "iPhone / iPad"
+            let deviceClass = info.flatMap { Self.stringValue(from: $0, key: "DeviceClass") } ?? ""
             let kind: DeviceKind = deviceClass == "iPad" ? .iPad : .iPhone
 
-            let battery = run(ideviceInfo, args: ["-u", udid, "-q", "com.apple.mobile.battery"])
-            let level = battery.flatMap { intValue(from: $0, key: "BatteryCurrentCapacity", range: 0...100) }
-            let charging = battery.flatMap { intValue(from: $0, key: "BatteryIsCharging", range: 0...1) }
+            let battery = Self.run(ideviceInfo, args: ["-u", udid, "-q", "com.apple.mobile.battery"])
+            let level = battery.flatMap { Self.intValue(from: $0, key: "BatteryCurrentCapacity", range: 0...100) }
+            let charging = battery.flatMap { Self.intValue(from: $0, key: "BatteryIsCharging", range: 0...1) }
             return DeviceBattery(
                 id: "ios-\(udid)", name: name, kind: kind,
                 level: level, isCharging: charging.map { $0 != 0 },
@@ -141,16 +150,76 @@ public struct IOSDeviceProvider {
     }
 }
 
-/// Apple Watch: AirBattery read Watch battery through a bundled
-/// `comptest` binary whose source is only an external gist — that
-/// cannot be verified, so we do NOT replicate it. There is also no
-/// public macOS API for Watch battery (the Watch pairs with the
-/// iPhone, not the Mac). Return an honest unavailable row — never a guess.
-public enum WatchProvider {
+/// Apple Watch (v2): read through the paired iPhone with our own
+/// `watchbattery` helper (Helpers/watchbattery.c), compiled from source
+/// during the Xcode build and bundled in the app's Contents/Resources.
+/// The helper uses libimobiledevice's public companion_proxy API to ask
+/// the iPhone for the battery of the Watch paired with it. The iPhone
+/// must be reachable over USB or Wi-Fi sync; an iPhone found only over
+/// Bluetooth cannot relay Watch battery. No serial numbers are ever
+/// requested or displayed. Any failure returns the honest unavailable
+/// row — never a guess.
+public struct WatchProvider {
+    public init() {}
+
+    /// The helper binary, resolved from this app bundle's Resources at
+    /// runtime — never a hardcoded absolute path — so the app works
+    /// wherever it is installed. In the widget extension the helper is
+    /// absent (it lives in the main app bundle only), so the widget
+    /// keeps showing the unavailable row, by design.
+    private func helperURL() -> URL? {
+        guard let resources = Bundle.main.resourceURL else { return nil }
+        let url = resources.appendingPathComponent("watchbattery")
+        return FileManager.default.isExecutableFile(atPath: url.path) ? url : nil
+    }
+
+    /// Run the bundled helper with an iPhone UDID (argv array, no shell),
+    /// capture stdout, enforce a 20-second timeout.
+    private func runHelper(_ helper: URL, udid: String) -> String? {
+        let process = Process()
+        process.executableURL = helper
+        process.arguments = [udid]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = FileHandle.nullDevice
+        do {
+            try process.run()
+        } catch {
+            return nil
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
+            if process.isRunning { process.terminate() }
+        }
+        process.waitUntilExit()
+        guard process.terminationStatus == 0 else { return nil }
+        let data = pipe.fileHandleForReading.readDataToEndOfFile()
+        return String(data: data, encoding: .utf8)
+    }
+
+    public func read() async -> [DeviceBattery] {
+        guard let helper = helperURL() else { return [Self.unavailableRow()] }
+        let udids = IOSDeviceProvider.discoverUDIDs()
+        if udids.isEmpty { return [Self.unavailableRow()] }
+        var rows: [DeviceBattery] = []
+        for udid in udids {
+            guard let output = runHelper(helper, udid: udid) else { continue }
+            guard let level = IOSDeviceProvider.intValue(from: output, key: "BatteryCurrentCapacity", range: 0...100) else { continue }
+            let charging = IOSDeviceProvider.intValue(from: output, key: "BatteryIsCharging", range: 0...1)
+            let product = IOSDeviceProvider.stringValue(from: output, key: "ProductType")
+            rows.append(DeviceBattery(
+                id: "watch-\(udid)", name: "Apple Watch", kind: .watch,
+                level: level, isCharging: charging.map { $0 != 0 },
+                source: "watchbattery helper (companion_proxy)",
+                detail: product.map { "ProductType \($0)" }))
+        }
+        return rows.isEmpty ? [Self.unavailableRow()] : rows
+    }
+
+    /// Honest fallback: no helper, no iPhone found, or no watch paired.
     public static func unavailableRow() -> DeviceBattery {
         DeviceBattery(
             id: "watch", name: "Apple Watch Series 10", kind: .watch,
-            level: nil, isCharging: nil, source: "none — no verifiable source",
-            detail: "Watch battery was read in AirBattery via an unverifiable bundled binary; this app leaves it unavailable rather than using that binary.")
+            level: nil, isCharging: nil, source: "watchbattery helper (not run)",
+            detail: "No Watch battery reading. The Watch is read through its paired iPhone (USB cable or Wi-Fi sync — cable-pair once and tap Trust; Bluetooth-only discovery cannot relay Watch battery).")
     }
 }

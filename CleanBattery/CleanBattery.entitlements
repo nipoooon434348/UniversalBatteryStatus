@@ -2,11 +2,17 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-	<!-- App Sandbox: ON. The app can read its own container, the Mac
-	     battery via IOKit, and paired Bluetooth devices. It cannot read
-	     arbitrary files, your passwords, or other apps' data. -->
+	<!-- App Sandbox: OFF in v2. v1 was sandboxed, and the sandbox blocked
+	     the app from exec'ing /usr/sbin/system_profiler and the Homebrew
+	     libimobiledevice tools, so AirPods and iPhone rows always showed
+	     unavailable (and the bundled watchbattery helper could not run
+	     at all). Unsandboxed, those subprocesses run. Trade-off, stated
+	     plainly in SECURITY.md: the app now runs with your full user
+	     privileges, so read the code before installing — it still has
+	     no network code, no telemetry, no file access beyond reading
+	     battery state, and hardened runtime stays on. -->
 	<key>com.apple.security.app-sandbox</key>
-	<true/>
+	<false/>
 	<!-- Hardened Runtime is set in the Xcode build settings
 	     (ENABLE_HARDENED_RUNTIME = YES), not in this file. -->
 	<!-- Bluetooth: needed only to list paired accessories and read the
@@ -16,11 +22,8 @@
 	<!-- Deliberately ABSENT — do not add without a SECURITY.md entry:
 	     com.apple.security.network.client / .server  (no network at all)
 	     com.apple.security.files.user-selected.read-write (no file access)
-	     com.apple.security.temporary-exception.* (no exec workaround;
-	       see IOSDeviceProvider.swift — sandboxed iPhone reading is
-	       expected to fail safe to "unavailable")
-	     com.apple.security.device.usb (not a sandbox entitlement that
-	       grants usbmuxd access; iOS access is via the Homebrew CLI only)
+	     com.apple.security.device.usb (not an entitlement that grants
+	       usbmuxd access; iOS access is via the Homebrew CLI only)
 	-->
 </dict>
 </plist>

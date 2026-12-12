@@ -19,10 +19,11 @@
 //     reached via key-value coding, not a public API.
 //   - Any bundled binary. system_profiler ships with macOS.
 //
-// SANDBOX NOTE: a sandboxed app cannot reliably exec /usr/sbin/
-// system_profiler, so in the sandboxed build this provider will usually
-// fail safe to "unavailable" — see SECURITY.md. The failure is silent
-// and per-device: Mac and Magic rows are unaffected.
+// SANDBOX NOTE (v2): the app is no longer sandboxed — v1's sandbox
+// blocked exec of /usr/sbin/system_profiler, so this provider always
+// failed safe to "unavailable". Unsandboxed, the subprocess runs and
+// AirPods rows work. See SECURITY.md for the trade-off. The failure is
+// still silent and per-device: Mac and Magic rows are unaffected.
 
 import Foundation
 
@@ -66,7 +67,7 @@ public struct AirPodsProvider {
             return [DeviceBattery(
                 id: "airpods-unavailable", name: "AirPods / Bluetooth", kind: .airPods,
                 level: nil, isCharging: nil, source: "system_profiler SPBluetoothDataType",
-                detail: "Bluetooth battery data unavailable (system_profiler could not run — expected in the sandboxed build).")]
+                detail: "Bluetooth battery data unavailable (system_profiler could not run or reported no battery data).")]
         }
 
         var rows: [DeviceBattery] = []
