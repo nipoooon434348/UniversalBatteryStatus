@@ -56,7 +56,10 @@ static int get_registry_uint(companion_proxy_client_t cpx,
     if (val) {
         plist_t node = plist_dict_get_item(val, key);
         if (node && plist_get_node_type(node) == PLIST_UINT) {
-            ok = (plist_get_uint_val(node, out) == PLIST_ERR_SUCCESS);
+            // libplist 2.x: plist_get_uint_val returns void, not a
+            // status code — the type check above is the validation.
+            plist_get_uint_val(node, out);
+            ok = 1;
         }
         plist_free(val);
     }
