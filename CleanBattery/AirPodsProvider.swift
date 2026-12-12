@@ -116,6 +116,10 @@ public struct AirPodsProvider {
                     level: main, isCharging: nil, source: "system_profiler SPBluetoothDataType"))
             }
         }
-        return rows
+        // system_profiler can list the same AirPods twice (e.g. one entry
+        // with Case+Left+Right, another with Case only). Drop exact
+        // duplicate rows (same name + level) so the Case never shows twice.
+        var seen = Set<String>()
+        return rows.filter { seen.insert("\($0.name)|\($0.level ?? -1)|\($0.kind)").inserted }
     }
 }
