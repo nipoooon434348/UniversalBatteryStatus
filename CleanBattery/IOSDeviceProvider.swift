@@ -174,36 +174,59 @@ public struct WatchProvider {
     }
 
     /// Run the bundled helper with an iPhone UDID (argv array, no shell),
-    /// capture stdout, enforce a 20-second timeout.
-    private func runHelper(_ helper: URL, udid: String) -> String? {
+    /// capture stdout and stderr, enforce a 20-second timeout.
+    /// Returns stdout on exit 0, otherwise nil plus a short reason string
+    /// (exit code + first stderr line) so the row can say WHY it failed
+    /// instead of the generic "not run".
+    private func runHelper(_ helper: URL, udid: String) -> (output: String?, reason: String?) {
         let process = Process()
         process.executableURL = helper
         process.arguments = [udid]
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = FileHandle.nullDevice
+        let outPipe = Pipe()
+        let errPipe = Pipe()
+        process.standardOutput = outPipe
+        process.standardError = errPipe
         do {
             try process.run()
         } catch {
-            return nil
+            return (nil, "could not launch helper: \(error.localizedDescription)")
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + 20) {
             if process.isRunning { process.terminate() }
         }
         process.waitUntilExit()
-        guard process.terminationStatus == 0 else { return nil }
-        let data = pipe.fileHandleForReading.readDataToEndOfFile()
-        return String(data: data, encoding: .utf8)
+        let errData = errPipe.fileHandleForReading.readDataToEndOfFile()
+        let errText = String(data: errData, encoding: .utf8)?
+            .trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        if process.terminationStatus != 0 {
+            let firstLine = errText.split(separator: "\n").first.map(String.init) ?? ""
+            let detail = firstLine.isEmpty
+                ? "helper exited \(process.terminationStatus) with no error text"
+                : "helper exited \(process.terminationStatus): \(firstLine)"
+            return (nil, String(detail.prefix(160)))
+        }
+        let data = outPipe.fileHandleForReading.readDataToEndOfFile()
+        return (String(data: data, encoding: .utf8), nil)
     }
 
     public func read() async -> [DeviceBattery] {
-        guard let helper = helperURL() else { return [Self.unavailableRow()] }
+        guard let helper = helperURL() else {
+            return [Self.unavailableRow(detail: "helper missing from app bundle (Contents/Resources/watchbattery)")]
+        }
         let udids = IOSDeviceProvider.discoverUDIDs()
-        if udids.isEmpty { return [Self.unavailableRow()] }
+        if udids.isEmpty {
+            return [Self.unavailableRow(detail: "no iPhone found over USB or Wi-Fi")]
+        }
         var rows: [DeviceBattery] = []
+        var lastReason: String? = nil
         for udid in udids {
-            guard let output = runHelper(helper, udid: udid) else { continue }
-            guard let level = IOSDeviceProvider.intValue(from: output, key: "BatteryCurrentCapacity", range: 0...100) else { continue }
+            let (output, reason) = runHelper(helper, udid: udid)
+            if let reason { lastReason = reason }
+            guard let output else { continue }
+            guard let level = IOSDeviceProvider.intValue(from: output, key: "BatteryCurrentCapacity", range: 0...100) else {
+                lastReason = "helper ran but printed no BatteryCurrentCapacity"
+                continue
+            }
             let charging = IOSDeviceProvider.intValue(from: output, key: "BatteryIsCharging", range: 0...1)
             let product = IOSDeviceProvider.stringValue(from: output, key: "ProductType")
             rows.append(DeviceBattery(
@@ -212,14 +235,19 @@ public struct WatchProvider {
                 source: "watchbattery helper (companion_proxy)",
                 detail: product.map { "ProductType \($0)" }))
         }
-        return rows.isEmpty ? [Self.unavailableRow()] : rows
+        if rows.isEmpty {
+            return [Self.unavailableRow(detail: lastReason ?? "no Watch battery in helper output")]
+        }
+        return rows
     }
 
     /// Honest fallback: no helper, no iPhone found, or no watch paired.
-    public static func unavailableRow() -> DeviceBattery {
+    /// The detail says the specific reason, so a failure is diagnosable
+    /// from the menu instead of needing a Terminal run.
+    public static func unavailableRow(detail: String? = nil) -> DeviceBattery {
         DeviceBattery(
             id: "watch", name: "Apple Watch Series 10", kind: .watch,
             level: nil, isCharging: nil, source: "watchbattery helper (not run)",
-            detail: "No Watch battery reading. The Watch is read through its paired iPhone (USB cable or Wi-Fi sync — cable-pair once and tap Trust; Bluetooth-only discovery cannot relay Watch battery).")
+            detail: detail ?? "No Watch battery reading. The Watch is read through its paired iPhone (USB cable or Wi-Fi sync — cable-pair once and tap Trust; Bluetooth-only discovery cannot relay Watch battery).")
     }
 }
