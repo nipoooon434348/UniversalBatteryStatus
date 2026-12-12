@@ -53,7 +53,7 @@ jobs:
           sw_vers
 
       - name: Verify no prebuilt binaries / network code in repo
-        run: ./scripts/verify-no-binaries.sh
+        run: sh ./scripts/verify-no-binaries.sh
 
       - name: Install Homebrew libimobiledevice
         # Homebrew builds its bottles from source; this is the runtime
