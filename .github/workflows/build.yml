@@ -72,7 +72,7 @@ jobs:
         # `codesign --verify` step below, and the README promises ad-hoc.
         run: |
           xcodebuild -project CleanBattery.xcodeproj \
-            -target CleanBattery \
+            -scheme CleanBattery \
             -configuration Release \
             -derivedDataPath build \
             CODE_SIGN_IDENTITY=-
