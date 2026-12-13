@@ -3,12 +3,16 @@
 // Local network only: a small listener (ShortcutListener, below) accepts
 // battery readings pushed by the iPhone Shortcut over the home Wi-Fi.
 // No outbound network, no internet host, no background daemon, no login
-// item. Refresh is on a 60-second timer while the menu is open, plus on
-// demand.
+// item. Refresh is on a 60-second timer while the menu is open, on
+// demand, and once per Shortcut post (the post proves the iPhone is
+// awake, which is when the Watch can be read through it). A separate
+// 5-minute timer only checks whether the evening Apple Watch
+// low-battery alert should fire (see EveningWatchAlert below).
 
 import SwiftUI
 import AppKit
 import Network
+import UserNotifications
 
 @main
 struct CleanBatteryApp: App {
@@ -37,6 +41,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         NSApp.setActivationPolicy(.accessory)
         if let store = Self.store {
             ShortcutListener.shared.start(store: store)
+            EveningWatchAlert.start(store: store)
         }
     }
 }
@@ -309,5 +314,71 @@ final class ShortcutListener {
         if octets[0] == 192, octets[1] == 168 { return true }
         if octets[0] == 172, (16...31).contains(octets[1]) { return true }
         return false
+    }
+}
+
+/// Evening Apple Watch low-battery alert. Between 8 and 10 PM, if the
+/// freshest Watch reading is under 40%, post one macOS notification per
+/// evening so the Watch can be charged before bed instead of being
+/// found low at bedtime. 40% (not the 30% bedtime floor) leaves margin.
+/// The reading may be stale — the iPhone locked all evening means no
+/// fresh pull — so when it is older than 30 minutes the message says
+/// when it was read instead of presenting an old number as current.
+/// The check runs on a 5-minute timer (and once shortly after launch);
+/// outside the evening window it does nothing. The notification is a
+/// local UNUserNotificationCenter post: no network, no account, and it
+/// needs the user's notification permission, requested on first launch.
+enum EveningWatchAlert {
+    private static let dayKey = "cleanbattery.lastEveningWatchAlertDay"
+    private static let threshold = 40
+    private static let windowHours = 20..<22
+
+    static func start(store: BatteryStore) {
+        UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { granted, error in
+            if let error {
+                print("CleanBattery: notification authorization failed: \(error)")
+            } else if !granted {
+                print("CleanBattery: notification authorization not granted")
+            }
+        }
+        Timer.scheduledTimer(withTimeInterval: 300, repeats: true) { _ in
+            Task { @MainActor in check(store: store) }
+        }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) {
+            Task { @MainActor in check(store: store) }
+        }
+    }
+
+    @MainActor
+    static func check(store: BatteryStore) {
+        let now = Date()
+        let hour = Calendar.current.component(.hour, from: now)
+        guard windowHours.contains(hour) else { return }
+        guard let reading = store.freshestWatchReading,
+              reading.level < threshold else { return }
+        let today = Calendar.current.startOfDay(for: now).timeIntervalSince1970
+        guard UserDefaults.standard.double(forKey: dayKey) != today else { return }
+
+        let content = UNMutableNotificationContent()
+        content.title = "Apple Watch is at \(reading.level)%"
+        let ageMinutes = Int(now.timeIntervalSince(reading.at) / 60)
+        if ageMinutes >= 30 {
+            let time = DateFormatter.localizedString(from: reading.at, dateStyle: .none, timeStyle: .short)
+            content.body = "Last read at \(time). Charge it before bed."
+        } else {
+            content.body = "Charge it before bed."
+        }
+        content.sound = .default
+        let request = UNNotificationRequest(identifier: "cleanbattery.eveningWatchAlert",
+                                            content: content, trigger: nil)
+        UNUserNotificationCenter.current().add(request) { error in
+            if let error {
+                print("CleanBattery: could not post evening Watch alert: \(error)")
+            } else {
+                // Record the day only once the alert actually posted, so
+                // a permission granted late in the evening still alerts.
+                UserDefaults.standard.set(today, forKey: dayKey)
+            }
+        }
     }
 }

@@ -113,6 +113,17 @@ public final class BatteryStore: ObservableObject {
         snapshot = BatterySnapshot(devices: mergedWithCache(fresh: lastFresh, now: now))
     }
 
+    /// The freshest Apple Watch reading in the cache, if any, with the
+    /// time it was actually read. Used by the evening low-battery alert
+    /// (see CleanBatteryApp.swift) so the alert can say how old the
+    /// reading is instead of presenting a stale number as current.
+    public var freshestWatchReading: (level: Int, at: Date)? {
+        lastSeen.values
+            .filter { $0.device.kind == .watch }
+            .max { $0.at < $1.at }
+            .flatMap { entry in entry.device.level.map { (level: $0, at: entry.at) } }
+    }
+
     public func refresh() {
         // Capture the providers (plain structs, no shared mutable state)
         // into locals first, so the detached task does not touch
