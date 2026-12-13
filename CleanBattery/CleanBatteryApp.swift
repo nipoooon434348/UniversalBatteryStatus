@@ -253,11 +253,30 @@ final class ShortcutListener {
             let level = levelNumber.intValue
             if (0...100).contains(level) {
                 let kindRaw = (json["kind"] as? String ?? "iPhone").lowercased()
-                let kind: DeviceKind = kindRaw == "ipad" ? .iPad : .iPhone
-                let name = json["name"] as? String ?? (kind == .iPad ? "iPad" : "iPhone")
+                let kind: DeviceKind
+                let defaultName: String
+                switch kindRaw {
+                case "ipad":
+                    kind = .iPad; defaultName = "iPad"
+                case "watch":
+                    // Accepted for a future Watch-side Shortcut, which
+                    // posts the Watch's own level (the iPhone cannot
+                    // read it). Not used by the iPhone Shortcut.
+                    kind = .watch; defaultName = "Apple Watch"
+                default:
+                    kind = .iPhone; defaultName = "iPhone"
+                }
+                let name = json["name"] as? String ?? defaultName
                 let charging = (json["charging"] as? NSNumber)?.boolValue
                 Task { @MainActor in
                     store.ingestShortcutReading(kind: kind, name: name, level: level, charging: charging)
+                    // The post proves the iPhone is awake and on the
+                    // network right now — the one window in which the
+                    // Wi-Fi read of the iPhone, and the Watch through
+                    // it, can succeed. Re-read all devices at once so
+                    // the Watch row goes live with the iPhone row
+                    // instead of freezing at its last-seen value.
+                    store.refresh()
                 }
                 status = "200 OK"
             }
